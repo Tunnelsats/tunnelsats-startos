@@ -90,8 +90,12 @@ test('Dependabot Configuration - structured AST validation & StartOS upstream ig
       actionsUpdate.ignore.some(
         (rule: any) =>
           rule['dependency-name'] === 'Start9Labs/start-technologies',
+      ) &&
+      actionsUpdate.ignore.some(
+        (rule: any) =>
+          rule['dependency-name'] === 'Start9Labs/start-technologies/*',
       ),
-    'github-actions Dependabot entry must ignore Start9Labs/start-technologies so StartOS canonical @master workflows stay untouched',
+    'github-actions Dependabot entry must ignore Start9Labs/start-technologies and Start9Labs/start-technologies/* so StartOS canonical @master reusable workflows stay untouched',
   )
 
   for (const entry of parsed.updates) {
@@ -312,6 +316,27 @@ test('Dependabot Auto-Merge Workflow - hardened structure, repo air-gap, and zer
       `Step "${gated.name}" must verify PR head SHA has not moved before mutating`,
     )
   }
+
+  const clearHoldIdx = steps.findIndex(
+    (s: any) => s.name === 'Clear prior hold comment when PR becomes eligible',
+  )
+  const mergeIdx = steps.findIndex(
+    (s: any) =>
+      s.name === 'Enable native auto-merge for eligible Dependabot updates',
+  )
+  const approveIdx = steps.findIndex(
+    (s: any) => s.name === 'Auto-approve eligible Dependabot updates',
+  )
+  const sentinelIdx = steps.findIndex(
+    (s: any) => s.name === 'Mark the TunnelSentinel review as not required',
+  )
+  assert.ok(
+    clearHoldIdx >= 0 &&
+      mergeIdx > clearHoldIdx &&
+      approveIdx > mergeIdx &&
+      sentinelIdx > approveIdx,
+    'Eligible steps must run in order: Clear prior hold -> Enable auto-merge -> Auto-approve -> Mark TunnelSentinel strictly LAST',
+  )
 
   assert.ok(
     String(approveStep.run).includes('-f commit_id="$HEAD_SHA"'),
@@ -719,6 +744,135 @@ test('Hardening Gate (real production evaluator) - enforces StartOS fork air-gap
   assert.strictEqual(newInstallRes.eligible, false)
   assert.strictEqual(newInstallRes.category, 'new-install-script')
 
+  // 5b. Stale lockfile-only PR (4.1.0 headPackageJson) evaluated against upgraded 5.0.1 basePackageJson MUST fail closed
+  const upgradedBasePkg = clone(basePackageJson)
+  upgradedBasePkg.dependencies['@start9labs/start-sdk'] = '5.0.1'
+  const staleLockOnlyRes = evaluateDependabotPr({
+    repository: ALLOWED_REPOSITORY,
+    headRepository: ALLOWED_REPOSITORY,
+    actor: DEPENDABOT_LOGIN,
+    prAuthor: DEPENDABOT_LOGIN,
+    ecosystem: 'npm_and_yarn',
+    updateType: 'version-update:semver-patch',
+    dependencyNames: 'minimatch',
+    changedFiles: ['package-lock.json'],
+    basePackageJson: upgradedBasePkg,
+    headPackageJson: basePackageJson,
+    basePackageLock,
+    headPackageLock: basePackageLock,
+  })
+  assert.strictEqual(staleLockOnlyRes.eligible, false)
+  assert.strictEqual(staleLockOnlyRes.category, 'lockfile-invalid')
+
+  // Deleted package.json MUST fail closed (never fall back to basePackageJson)
+  const deletedPkgRes = evaluateDependabotPr({
+    repository: ALLOWED_REPOSITORY,
+    headRepository: ALLOWED_REPOSITORY,
+    actor: DEPENDABOT_LOGIN,
+    prAuthor: DEPENDABOT_LOGIN,
+    ecosystem: 'npm_and_yarn',
+    updateType: 'version-update:semver-patch',
+    dependencyNames: 'yaml',
+    changedFiles: ['package.json', 'package-lock.json'],
+    basePackageJson,
+    headPackageJson: null,
+    basePackageLock,
+    headPackageLock: basePackageLock,
+  })
+  assert.strictEqual(deletedPkgRes.eligible, false)
+
+  // 5c. inBundle / link bypass protections
+  const bundledEvilOriginLock = clone(basePackageLock)
+  bundledEvilOriginLock.packages['node_modules/bundled-evil'] = {
+    version: '1.0.0',
+    inBundle: true,
+    resolved: 'https://evil.example/bundled-evil-1.0.0.tgz',
+  }
+  const bundledEvilOriginRes = evaluateDependabotPr({
+    repository: ALLOWED_REPOSITORY,
+    headRepository: ALLOWED_REPOSITORY,
+    actor: DEPENDABOT_LOGIN,
+    prAuthor: DEPENDABOT_LOGIN,
+    ecosystem: 'npm_and_yarn',
+    updateType: 'version-update:semver-patch',
+    dependencyNames: 'minimatch',
+    changedFiles: ['package-lock.json'],
+    basePackageJson,
+    headPackageJson: basePackageJson,
+    basePackageLock,
+    headPackageLock: bundledEvilOriginLock,
+  })
+  assert.strictEqual(bundledEvilOriginRes.eligible, false)
+  assert.strictEqual(bundledEvilOriginRes.category, 'untrusted-origin')
+
+  const bundledInstallLock = clone(basePackageLock)
+  bundledInstallLock.packages['node_modules/bundled-install'] = {
+    version: '1.0.0',
+    inBundle: true,
+    hasInstallScript: true,
+  }
+  const bundledInstallRes = evaluateDependabotPr({
+    repository: ALLOWED_REPOSITORY,
+    headRepository: ALLOWED_REPOSITORY,
+    actor: DEPENDABOT_LOGIN,
+    prAuthor: DEPENDABOT_LOGIN,
+    ecosystem: 'npm_and_yarn',
+    updateType: 'version-update:semver-patch',
+    dependencyNames: 'minimatch',
+    changedFiles: ['package-lock.json'],
+    basePackageJson,
+    headPackageJson: basePackageJson,
+    basePackageLock,
+    headPackageLock: bundledInstallLock,
+  })
+  assert.strictEqual(bundledInstallRes.eligible, false)
+  assert.strictEqual(bundledInstallRes.category, 'new-install-script')
+
+  const benignBundledLock = clone(basePackageLock)
+  benignBundledLock.packages['node_modules/benign-bundled'] = {
+    version: '1.0.0',
+    inBundle: true,
+  }
+  assert.strictEqual(
+    evaluateDependabotPr({
+      repository: ALLOWED_REPOSITORY,
+      headRepository: ALLOWED_REPOSITORY,
+      actor: DEPENDABOT_LOGIN,
+      prAuthor: DEPENDABOT_LOGIN,
+      ecosystem: 'npm_and_yarn',
+      updateType: 'version-update:semver-patch',
+      dependencyNames: 'minimatch',
+      changedFiles: ['package-lock.json'],
+      basePackageJson,
+      headPackageJson: basePackageJson,
+      basePackageLock,
+      headPackageLock: benignBundledLock,
+    }).eligible,
+    true,
+  )
+
+  const linkedLock = clone(basePackageLock)
+  linkedLock.packages['node_modules/local-link'] = {
+    resolved: 'packages/local-link',
+    link: true,
+  }
+  const linkedRes = evaluateDependabotPr({
+    repository: ALLOWED_REPOSITORY,
+    headRepository: ALLOWED_REPOSITORY,
+    actor: DEPENDABOT_LOGIN,
+    prAuthor: DEPENDABOT_LOGIN,
+    ecosystem: 'npm_and_yarn',
+    updateType: 'version-update:semver-patch',
+    dependencyNames: 'minimatch',
+    changedFiles: ['package-lock.json'],
+    basePackageJson,
+    headPackageJson: basePackageJson,
+    basePackageLock,
+    headPackageLock: linkedLock,
+  })
+  assert.strictEqual(linkedRes.eligible, false)
+  assert.strictEqual(linkedRes.category, 'lockfile-invalid')
+
   // 6. CLI rejects symlinked PR files (fail-closed)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dependabot-gate-'))
   try {
@@ -784,6 +938,8 @@ test('Hardening Gate (real production evaluator) - enforces StartOS fork air-gap
 
   assert.strictEqual(parseSemverMajor('^4.1.0'), 4)
   assert.strictEqual(parseSemverMajor('5.0.1-rc.1'), 5)
+  assert.strictEqual(parseSemverMajor('4.1.0-rc.1+build.2'), 4)
+  assert.strictEqual(parseSemverMajor('4.1.0-alpha || 5.0.0'), null)
   assert.strictEqual(parseSemverMajor('github:Start9Labs/lnd-startos#next'), null)
   assert.deepStrictEqual(ALLOWED_AUTO_MERGE_FILES, [
     'package.json',

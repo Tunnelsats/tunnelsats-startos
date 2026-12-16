@@ -78,7 +78,10 @@ const COMPANION_GIT_SHA_RE =
 export function parseSemverMajor(raw) {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim().replace(/^[~^=v]/, '')
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(trimmed)
+  const match =
+    /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+      trimmed,
+    )
   if (!match) return null
   return Number.parseInt(match[1], 10)
 }
@@ -351,7 +354,10 @@ export function validateLockfileCoherency(baseLock, headLock, headPkg) {
     category = category ?? 'lockfile-invalid'
   } else {
     const lockedSdkVersion = headPackages['node_modules/@start9labs/start-sdk']?.version
-    const isExactRootSdk = /^\d+\.\d+\.\d+(?:[-+].*)?$/.test(String(rootSdkRaw).trim())
+    const isExactRootSdk =
+      /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(
+        String(rootSdkRaw).trim(),
+      )
     const lockedSdkMajor = parseSemverMajor(lockedSdkVersion)
     if (isExactRootSdk && lockedSdkVersion !== rootSdkRaw) {
       reasons.push(
@@ -431,14 +437,20 @@ export function validateLockfileCoherency(baseLock, headLock, headPkg) {
   const newInstallScripts = []
   for (const [lockKey, entry] of Object.entries(headPackages)) {
     if (!lockKey || !entry || typeof entry !== 'object') continue
-    if (entry.inBundle === true || entry.link === true) continue
 
     const prev = basePackages[lockKey]
     const resolved = entry.resolved
     const prevResolved = prev && typeof prev === 'object' ? prev.resolved : undefined
     const pkgName = packageNameFromLockKey(lockKey)
 
-    if (typeof resolved !== 'string' || resolved.length === 0) {
+    if (entry.link === true) {
+      reasons.push(
+        `Lockfile entry \`${lockKey}\` uses \`link: true\`, which is not permitted for auto-merge.`,
+      )
+      category = category ?? 'lockfile-invalid'
+    } else if (entry.inBundle === true && resolved === undefined) {
+      // Bundled dependencies omit `resolved`; still inspect `hasInstallScript` below.
+    } else if (typeof resolved !== 'string' || resolved.length === 0) {
       reasons.push(`Lockfile entry \`${lockKey}\` is missing a \`resolved\` URL.`)
       category = category ?? 'lockfile-invalid'
     } else if (resolved !== prevResolved) {
@@ -589,7 +601,7 @@ export function evaluateDependabotPr(ctx) {
       const lockCheck = validateLockfileCoherency(
         basePackageLock,
         headPackageLock,
-        headPackageJson ?? basePackageJson,
+        files.includes('package.json') ? headPackageJson : basePackageJson,
       )
       for (const reason of lockCheck.reasons) {
         fail(lockCheck.category ?? 'lockfile-invalid', reason)
