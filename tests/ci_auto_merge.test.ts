@@ -313,10 +313,19 @@ test('Dependabot Auto-Merge Workflow - hardened structure, repo air-gap, and zer
     )
   }
 
+  assert.ok(
+    String(approveStep.run).includes('-f commit_id="$HEAD_SHA"'),
+    'Approve step must bind review approval atomically to HEAD_SHA',
+  )
+  assert.ok(
+    String(mergeStep.run).includes('--match-head-commit "$HEAD_SHA"'),
+    'Auto-merge step must bind enable-auto-merge atomically to HEAD_SHA',
+  )
+
   assert.ok(holdStep, 'Ineligible hold step must exist')
   assert.strictEqual(
     String(holdStep.if).trim(),
-    "!cancelled() && (steps.gate.outcome != 'success' || steps.gate.outputs.eligible != 'true')",
+    "!cancelled() && (failure() || steps.gate.outcome != 'success' || steps.gate.outputs.eligible != 'true')",
   )
   assert.ok(
     String(holdStep.run).includes('current_head=$(gh api') &&
@@ -328,8 +337,10 @@ test('Dependabot Auto-Merge Workflow - hardened structure, repo air-gap, and zer
     'Hold step must disarm any stale auto-merge',
   )
   assert.ok(
-    String(holdStep.run).includes('[ ! -s "$comment_file" ]'),
-    'Hold step must synthesize a fallback diagnostic comment if an earlier step failed before writing one',
+    String(holdStep.run).includes('"$GATE_OUTCOME" != "success"') &&
+      String(holdStep.run).includes('"$GATE_ELIGIBLE" != "false"') &&
+      String(holdStep.run).includes('[ ! -s "$comment_file" ]'),
+    'Hold step must synthesize an explicit error comment on any earlier or later failure instead of reusing an ELIGIBLE gate message',
   )
 })
 

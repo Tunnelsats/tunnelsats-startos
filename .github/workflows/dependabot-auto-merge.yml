@@ -117,12 +117,15 @@ jobs:
             echo "PR head moved from $HEAD_SHA to $current_head; skipping stale approval."
             exit 0
           fi
-          # Only approve if no active APPROVED review from github-actions exists
-          if ! gh pr view "$PR_NUMBER" --repo "$REPO" --json reviews \
-            --jq '.reviews[] | select(.state == "APPROVED" and (.author.login == "github-actions" or .author.login == "github-actions[bot]")) | .author.login' | grep -q .; then
-            gh pr review --approve "$PR_NUMBER" --repo "$REPO"
+          # Only approve if no active APPROVED review from github-actions exists for HEAD_SHA
+          approved_ids=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+            | jq -r --arg head "$HEAD_SHA" '.[] | select(.state == "APPROVED" and .commit_id == $head and (.user.login == "github-actions" or .user.login == "github-actions[bot]")) | .id')
+          if [ -z "$approved_ids" ]; then
+            gh api --method POST "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+              -f commit_id="$HEAD_SHA" \
+              -f event=APPROVE >/dev/null
           else
-            echo "Already approved by github-actions."
+            echo "Already approved by github-actions for $HEAD_SHA."
           fi
         env:
           REPO: ${{ github.repository }}
@@ -185,8 +188,8 @@ jobs:
             echo "PR head moved from $HEAD_SHA to $current_head; skipping stale auto-merge."
             exit 0
           fi
-          # Enable auto-merge (--auto): PR queues and merges ONLY after Build passes
-          gh pr merge "$PR_NUMBER" --auto --squash --repo "$REPO"
+          # Bind auto-merge atomically to HEAD_SHA so GitHub rejects it if a newer commit arrived
+          gh pr merge "$PR_NUMBER" --auto --squash --match-head-commit "$HEAD_SHA" --repo "$REPO"
         env:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -194,7 +197,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Hold ineligible Dependabot PR for manual & TunnelSentinel review
-        if: "!cancelled() && (steps.gate.outcome != 'success' || steps.gate.outputs.eligible != 'true')"
+        if: "!cancelled() && (failure() || steps.gate.outcome != 'success' || steps.gate.outputs.eligible != 'true')"
         run: |
           set -euo pipefail
           current_head=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha')
@@ -206,13 +209,15 @@ jobs:
           # Disarm any auto-merge that may have been enabled on an earlier commit
           gh pr merge "$PR_NUMBER" --disable-auto --repo "$REPO" 2>/dev/null || true
 
-          # Synthesize a fail-closed fallback comment if an earlier step failed before the verifier wrote one
+          # Reuse the verifier's comment ONLY when the gate itself ran and returned eligible=false.
+          # For any earlier or later workflow failure, always write an explicit error comment
+          # instead of reusing the gate's ELIGIBLE message.
           comment_file=/tmp/dependabot_gate_comment.md
-          if [ ! -s "$comment_file" ]; then
+          if [ "$GATE_OUTCOME" != "success" ] || [ "$GATE_ELIGIBLE" != "false" ] || [ ! -s "$comment_file" ]; then
             printf '%s\n%s\n\n%s\n\n%s\n' \
               '<!-- dependabot-hardening-gate -->' \
               '### Dependabot Hardening Gate: Held After Workflow Error (`gate-error`)' \
-              "Automated approval, \`TunnelSentinel / Code Review\` exemption, and auto-merge were **withheld** because an earlier workflow step failed before the verifier completed on commit \`${HEAD_SHA:0:7}\`." \
+              "Automated approval, \`TunnelSentinel / Code Review\` exemption, and auto-merge were **withheld or disarmed** because a workflow step failed while evaluating commit \`${HEAD_SHA:0:7}\`." \
               "**Next step:** Inspect the [workflow run logs](${RUN_URL}), review the diff manually, and run \`TunnelSentinel\` (\`/provide-codereview\`) or re-run the workflow once resolved." \
               > "$comment_file"
           fi
@@ -230,5 +235,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          GATE_ELIGIBLE: ${{ steps.gate.outputs.eligible }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
