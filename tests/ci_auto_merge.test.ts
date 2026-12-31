@@ -86,6 +86,26 @@ test('Dependabot Configuration - structured AST validation & StartOS upstream ig
     !startosPatterns.includes('@start9labs/start-sdk'),
     'SDK majors must not join companion git updates that bypass semver gating',
   )
+  assert.ok(
+    npmUpdate.groups['utility-types-major'],
+    'utility-types-major group must exist',
+  )
+  assert.ok(
+    npmUpdate.groups['minor-and-patch'],
+    'minor-and-patch group must exist',
+  )
+  const groupNames = Object.keys(npmUpdate.groups)
+  const wildcardIdx = groupNames.indexOf('minor-and-patch')
+  assert.ok(wildcardIdx > -1, 'minor-and-patch must be a top-level group')
+  assert.ok(
+    groupNames.indexOf('startos-packages') < wildcardIdx,
+    'startos-packages must precede wildcard minor-and-patch',
+  )
+  assert.ok(
+    groupNames.indexOf('utility-types-major') < wildcardIdx,
+    'utility-types-major must precede wildcard minor-and-patch',
+  )
+
   const semverGroup = npmUpdate.groups['minor-and-patch']
   assert.deepStrictEqual(semverGroup['update-types'], ['minor', 'patch'])
   assert.ok(semverGroup.patterns.includes('*'))

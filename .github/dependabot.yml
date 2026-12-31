@@ -12,6 +12,8 @@ updates:
       default-days: 3
     
     groups:
+      # Specific groups must appear before the wildcard minor-and-patch group
+      # because Dependabot applies first-match-wins grouping.
       startos-packages:
         patterns:
           - "bitcoin-core-startos"
@@ -19,6 +21,15 @@ updates:
           - "eclair-startos"
           - "lnd-startos"
           - "tor-startos"
+
+      utility-types-major:
+        patterns:
+          - "@types/uuid"
+          - "@types/jest"
+          - "prettier"
+          - "eslint*"
+        update-types:
+          - "major"
 
       minor-and-patch:
         patterns:
@@ -32,15 +43,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      
-      utility-types-major:
-        patterns:
-          - "@types/uuid"
-          - "@types/jest"
-          - "prettier"
-          - "eslint*"
-        update-types:
-          - "major"
 
     # Prevent Dependabot from suggesting runtime-breaking major updates
     ignore:
